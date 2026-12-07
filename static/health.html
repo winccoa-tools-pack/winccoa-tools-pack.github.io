@@ -103,12 +103,12 @@
       ])]));
       var body = el('tbody');
       repos.forEach(function (repo) {
-        var mainBranch = el('span', { class: repo.main ? 'ok' : 'bad', text: repo.main ? 'main' : 'main missing' });
-        var developBranch = el('span', { class: repo.develop ? 'ok' : 'bad', text: repo.develop ? 'develop' : 'develop missing' });
+        var mainBranch = el('span', { class: repo.main ? 'ok' : 'bad', text: repo.main ? 'main exists' : 'main missing' });
+        var developBranch = el('span', { class: repo.develop ? 'ok' : 'bad', text: repo.develop ? 'develop exists' : 'develop missing' });
 
         var mainProtection;
         if (!repo.main) {
-          mainProtection = el('span', { class: 'bad', text: 'main missing' });
+          mainProtection = el('span', { class: 'bad', text: 'main protection missing' });
         } else if (repo.mainProtected || repo.rulesetCount) {
           mainProtection = el('span', { class: 'ok', text: repo.rulesetCount ? 'main ruleset protected' : 'main protected' });
         } else {
@@ -117,7 +117,7 @@
 
         var developProtection;
         if (!repo.develop) {
-          developProtection = el('span', { class: 'bad', text: 'develop missing' });
+          developProtection = el('span', { class: 'bad', text: 'develop protection missing' });
         } else if (repo.developProtected || repo.rulesetCount) {
           developProtection = el('span', { class: 'ok', text: repo.rulesetCount ? 'develop ruleset protected' : 'develop protected' });
         } else {
