@@ -103,15 +103,35 @@
       ])]));
       var body = el('tbody');
       repos.forEach(function (repo) {
-        var branchText = (repo.main ? 'main ' : 'main missing ') + (repo.develop ? 'develop' : 'develop missing');
-        var protectionText = (repo.mainProtected ? 'main protected ' : 'main unprotected ') + (repo.developProtected ? 'develop protected' : 'develop unprotected');
-        var settingsText = (repo.settingsFile ? 'settings ok ' : 'settings missing ') + (repo.settingsWorkflow ? 'workflow ok' : 'workflow missing');
+        var mainBranch = el('span', { class: repo.main ? 'ok' : 'bad', text: repo.main ? 'main' : 'main missing' });
+        var developBranch = el('span', { class: repo.develop ? 'ok' : 'bad', text: repo.develop ? 'develop' : 'develop missing' });
+
+        var mainProtection;
+        if (!repo.main) {
+          mainProtection = el('span', { class: 'bad', text: 'main missing' });
+        } else if (repo.mainProtected || repo.rulesetCount) {
+          mainProtection = el('span', { class: 'ok', text: repo.rulesetCount ? 'main ruleset protected' : 'main protected' });
+        } else {
+          mainProtection = el('span', { class: 'bad', text: 'main unprotected' });
+        }
+
+        var developProtection;
+        if (!repo.develop) {
+          developProtection = el('span', { class: 'bad', text: 'develop missing' });
+        } else if (repo.developProtected || repo.rulesetCount) {
+          developProtection = el('span', { class: 'ok', text: repo.rulesetCount ? 'develop ruleset protected' : 'develop protected' });
+        } else {
+          developProtection = el('span', { class: 'bad', text: 'develop unprotected' });
+        }
+
+        var settingsText = el('span', { class: repo.settingsFile ? 'ok' : 'bad', text: repo.settingsFile ? 'settings ok' : 'settings missing' });
+        var workflowText = el('span', { class: repo.settingsWorkflow ? 'ok' : 'bad', text: repo.settingsWorkflow ? 'workflow ok' : 'workflow missing' });
         var prText = repo.openPrCount + ' open / ' + repo.failedPrCount + ' failed';
         body.appendChild(el('tr', null, [
           el('td', null, [el('a', { href: repo.htmlUrl, text: repo.name })]),
-          el('td', { class: repo.main && repo.develop ? 'ok' : 'bad', text: branchText }),
-          el('td', { class: (repo.mainProtected && repo.developProtected) || repo.rulesetCount ? 'ok' : 'bad', text: protectionText }),
-          el('td', { class: repo.settingsFile && repo.settingsWorkflow ? 'ok' : 'bad', text: settingsText }),
+          el('td', null, [mainBranch, document.createTextNode(' '), developBranch]),
+          el('td', null, [mainProtection, document.createTextNode(' '), developProtection]),
+          el('td', null, [settingsText, document.createTextNode(' '), workflowText]),
           el('td', { class: repo.failedPrCount ? 'bad' : 'ok', text: prText }),
           el('td', { class: 'issues', text: repo.issues.length ? repo.issues.join(', ') : 'ok' })
         ]));
