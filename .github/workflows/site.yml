@@ -66,6 +66,27 @@ jobs:
           commit_message: "chore(docs): update vision pages [skip ci]"
           file_pattern: docs/vision/**
 
+  generate-health:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Generate repository health data
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/generate-health.mjs --org winccoa-tools-pack --output static/health.json
+
+      - name: Commit updated health data
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "chore(docs): update repository health data [skip ci]"
+          file_pattern: static/health.json
+
   # Optional: auto-build the team landing from local markdown
   generate-team-index:
     runs-on: ubuntu-latest
@@ -85,7 +106,7 @@ jobs:
           file_pattern: docs/team/index.md
 
   deploy:
-    needs: [generate-cookbooks, generate-vision, generate-team-index]
+    needs: [generate-cookbooks, generate-vision, generate-team-index, generate-health]
     runs-on: ubuntu-latest
     environment:
       name: github-pages
