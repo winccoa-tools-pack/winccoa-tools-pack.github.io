@@ -139,6 +139,11 @@ jobs:
         with:
           enablement: true
 
+      - name: Generate public pull request status snapshot
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/generate-pr-status.mjs
+
       - name: Build website
         run: npm run build
 

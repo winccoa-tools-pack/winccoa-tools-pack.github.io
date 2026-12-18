@@ -30,3 +30,13 @@ Deployment is handled by **GitHub Actions** via [`.github/workflows/site.yml`](.
 
 - On every push to `main` (and on the daily schedule), the workflow builds the site and deploys it to GitHub Pages.
 - Make sure the repository is configured as: **Settings → Pages → Source = GitHub Actions**.
+
+### Pull request activity
+
+The [live activity page](https://winccoa-tools-pack.github.io/activity.html) combines the public GitHub search with a public-PR status snapshot generated during each website deployment (normally daily). The snapshot includes review decisions, checks, merge readiness, auto-merge and merge queue information. Its timestamp and any incomplete check lists are shown on the page. Newly opened or changed PRs can have missing or stale snapshot data.
+
+Open PR labels are shown below each title and can be searched using the pull request filter.
+
+Use **Update** on an individual PR to query GitHub live. Live review information reflects submitted reviews, not GitHub's effective review policy; merge queue information is only available in the snapshot. Anonymous GitHub API rate limits apply. The attention labels are triage suggestions, not guarantees that a PR can be merged.
+
+To generate the snapshot locally, set `GITHUB_TOKEN` to a GitHub token with access to public repositories, then run `node scripts/generate-pr-status.mjs`. It writes `static/pr-status.json`; the deployment generates this file without committing it.

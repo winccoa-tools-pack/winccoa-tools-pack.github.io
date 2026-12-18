@@ -40,6 +40,13 @@
     .state-merged { color: #8250df; }
     .state-closed { color: #d1242f; }
     .state-draft { color: var(--draft); }
+    .status-action { color: #d1242f; font-weight: 600; }
+    .status-waiting { color: var(--warn); font-weight: 600; }
+    .status-unknown { color: var(--muted); font-weight: 600; }
+    .pr-table { overflow-x: auto; }
+    .pr-table table { min-width: 860px; }
+    .status-details { font-size: 12px; }
+    .status-details ul { margin: 4px 0; padding-left: 18px; }
     .err { color: #d1242f; padding: 8px 0; }
     .loading { color: var(--muted); padding: 8px 0; }
     input[type="search"] { padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); min-width: 220px; font: inherit; }
@@ -77,10 +84,21 @@
     <div id="latest-prs" class="loading">Loading ...</div>
 
     <h2>All open pull requests <span class="muted" id="open-pr-count"></span></h2>
-    <p class="sub"><a href="https://github.com/pulls?q=is%3Aopen+is%3Apr+org%3Awinccoa-tools-pack">Open on GitHub</a></p>
+    <p class="sub"><a href="https://github.com/pulls?q=is%3Aopen+is%3Apr+org%3Awinccoa-tools-pack">Open on GitHub</a>.
+      Status is a public PR snapshot from the last website build. Use "Update" for a live check of one PR.
+      Suggestions are not a guarantee of merge eligibility; inspect the PR before acting.</p>
+    <p id="pr-status-info" class="sub">Loading status snapshot ...</p>
+    <p id="pr-list-info" class="sub"></p>
     <div class="toolbar">
-      <input id="pr-filter" type="search" placeholder="Filter pull requests ..." aria-label="Filter pull requests">
+      <input id="pr-filter" type="search" placeholder="Filter pull requests or labels ..." aria-label="Filter pull requests or labels">
       <label><input id="hide-bots" type="checkbox"> Hide Dependabot</label>
+      <label for="pr-action-filter">Attention:</label>
+      <select id="pr-action-filter">
+        <option value="all">All</option>
+        <option value="action">Action suggested</option>
+        <option value="waiting">Waiting</option>
+        <option value="unknown">Unknown</option>
+      </select>
     </div>
     <div id="open-prs" class="loading">Loading ...</div>
 
@@ -94,6 +112,7 @@
     This is a community project and not affiliated with Siemens AG.
   </footer>
 
+  <script src="pr-status.js"></script>
   <script>
   (function () {
     'use strict';
@@ -193,32 +212,156 @@
 
     function loadOpenPrs(force) {
       var all = [];
+      var incomplete = false;
+      var total = 0;
       function page(n) {
         return getJson('/search/issues?q=' + encodeURIComponent('org:' + ORG + ' is:pr is:open') + '&sort=updated&order=desc&per_page=100&page=' + n, force).then(function (d) {
+          if (n === 1) total = d.total_count;
+          incomplete = incomplete || d.incomplete_results;
           all = all.concat(d.items || []);
-          if ((d.items || []).length === 100 && n < 5) return page(n + 1);
-          return { total: d.total_count, items: all };
+          if ((d.items || []).length === 100 && n < 10) return page(n + 1);
+          return { total: total, items: all, incomplete: incomplete || total > 1000 };
         });
       }
       return page(1);
     }
     var openPrData = null;
+    var prStatuses = {};
+    var prStatusErrors = {};
+    function prKey(p) { return repoOf(p.repository_url) + '#' + p.number; }
+    function statusFor(p) {
+      var status = prStatuses[prKey(p)];
+      if (status && !status.live && status.updatedAt && p.updated_at && p.updated_at > status.updatedAt) {
+        return Object.assign({}, status, { stale: true });
+      }
+      return status;
+    }
+    function statusCell(p) {
+      var key = prKey(p), status = statusFor(p), assessment = PrStatus.assess(status);
+      var children = [el('div', { class: 'status-' + assessment.group, text: assessment.label })];
+      if (status) {
+        var checks = PrStatus.summarizeChecks(status);
+        children.push(el('div', { text: 'Checks: ' + checks.label }));
+        children.push(el('div', { text: 'Review: ' + PrStatus.reviewLabel(status) }));
+        children.push(el('div', { text: status.queuePosition !== null && status.queuePosition !== undefined
+          ? 'Merge queue: #' + status.queuePosition : 'Auto-merge: ' + (status.autoMerge ? 'enabled' : 'not enabled') }));
+        if (checks.checks.length) {
+          children.push(el('details', { class: 'status-details' }, [
+            el('summary', { text: 'Affected checks (' + checks.checks.length + (status.checksIncomplete ? '+' : '') + ')' }),
+            el('ul', null, checks.checks.map(function (check) {
+              return el('li', null, [check.url ? link(check.name, check.url) : document.createTextNode(check.name)]);
+            }))
+          ]));
+        }
+        if (status.checksIncomplete) children.push(el('div', { class: 'muted', text: 'Check list truncated; inspect on GitHub.' }));
+        if (status.live) children.push(el('div', { class: 'muted', text: 'Live: ' + new Date(status.fetchedAt).toLocaleTimeString() + '; review policy and queue unavailable.' }));
+        else if (status.stale) children.push(el('div', { class: 'muted', text: 'Details are from before the PR changed.' }));
+      }
+      if (prStatusErrors[key]) children.push(el('div', { class: 'err', text: prStatusErrors[key] }));
+      var button = el('button', { type: 'button', class: 'btn', text: 'Update', 'aria-label': 'Update status for ' + key });
+      button.addEventListener('click', function () {
+        button.disabled = true;
+        button.textContent = 'Loading ...';
+        delete prStatusErrors[key];
+        loadLivePrStatus(p).then(function (result) {
+          prStatuses[key] = result;
+        }).catch(function (error) {
+          prStatusErrors[key] = 'Live update failed: ' + error.message;
+        }).then(function () { renderOpenPrs(); });
+      });
+      children.push(button);
+      return el('td', null, children);
+    }
+
+    function loadLivePrStatus(p) {
+      var base = '/repos/' + encodeURIComponent(ORG) + '/' + encodeURIComponent(repoOf(p.repository_url));
+      function pages(path, field, page) {
+        return getJson(path + (path.indexOf('?') === -1 ? '?' : '&') + 'per_page=100&page=' + page, true).then(function (data) {
+          var items = field ? data[field] : data;
+          if (!Array.isArray(items)) throw new Error('Unexpected GitHub response');
+          if (items.length < 100) return items;
+          return pages(path, field, page + 1).then(function (next) { return items.concat(next); });
+        });
+      }
+      return getJson(base + '/pulls/' + p.number, true).then(function (pr) {
+        if (pr.state !== 'open') throw new Error('This pull request is no longer open. Refresh the list.');
+        var commit = base + '/commits/' + encodeURIComponent(pr.head.sha);
+        return Promise.all([
+          pages(commit + '/check-runs?filter=latest', 'check_runs', 1),
+          pages(commit + '/status', 'statuses', 1),
+          pages(base + '/pulls/' + p.number + '/reviews', null, 1)
+        ]).then(function (results) {
+          return {
+            live: true, fetchedAt: new Date().toISOString(), draft: pr.draft,
+            review: PrStatus.reviewFromRest(results[2]),
+            mergeable: pr.mergeable === null ? 'UNKNOWN' : (pr.mergeable ? 'MERGEABLE' : 'CONFLICTING'),
+            mergeState: (pr.mergeable_state || 'unknown').toUpperCase(),
+            autoMerge: Boolean(pr.auto_merge), queuePosition: null, checksState: null, checksIncomplete: false,
+            checks: results[0].map(function (check) {
+              return { name: check.name, status: (check.status || '').toUpperCase(), conclusion: (check.conclusion || '').toUpperCase(), url: check.html_url || check.details_url };
+            }).concat(results[1].map(function (check) {
+              return { name: check.context, status: 'COMPLETED', conclusion: (check.state || '').toUpperCase(), url: check.target_url };
+            }))
+          };
+        });
+      });
+    }
+
     function renderOpenPrs(d) {
       if (d) openPrData = d;
       if (!openPrData) return;
       var q = document.getElementById('pr-filter').value.trim().toLowerCase();
       var hideBots = document.getElementById('hide-bots').checked;
+      var actionFilter = document.getElementById('pr-action-filter').value;
       var items = openPrData.items.filter(function (p) {
         var who = p.user ? p.user.login : '';
         if (hideBots && who.toLowerCase().indexOf('dependabot') === 0) return false;
+        if (actionFilter !== 'all' && PrStatus.assess(statusFor(p)).group !== actionFilter) return false;
         if (!q) return true;
-        return (repoOf(p.repository_url) + ' ' + p.title + ' ' + who + ' #' + p.number).toLowerCase().indexOf(q) !== -1;
+        var labels = (p.labels || []).map(function (label) { return label.name; }).join(' ');
+        return (repoOf(p.repository_url) + ' ' + p.title + ' ' + who + ' #' + p.number + ' ' + labels).toLowerCase().indexOf(q) !== -1;
       });
       document.getElementById('open-pr-count').textContent = '(' + items.length + ' of ' + openPrData.total + ')';
-      show('open-prs', table([{ text: 'Repository' }, { text: 'Pull request' }, { text: 'Author', cls: 'hide-sm' }, { text: 'State' }, { text: 'Updated', cls: 'num' }], prRows(items, true)));
+      document.getElementById('pr-list-info').textContent = openPrData.incomplete ? 'The GitHub search returned an incomplete list or exceeded its 1,000-result limit. Open GitHub to see more.' : '';
+      var rows = items.map(function (p) {
+        var st = prState(p), repo = repoOf(p.repository_url);
+        var title = [link('#' + p.number + ' ' + p.title, p.html_url)];
+        if (p.labels && p.labels.length) {
+          title.push(el('div', { 'aria-label': 'Labels' }, p.labels.map(function (label) {
+            return el('span', { class: 'tag', text: label.name });
+          })));
+        }
+        return el('tr', null, [
+          el('td', null, [link(repo, 'https://github.com/' + ORG + '/' + repo)]),
+          el('td', null, title),
+          el('td', { class: 'hide-sm', text: p.user ? p.user.login : '' }),
+          el('td', { class: st[1], text: st[0] }),
+          statusCell(p),
+          el('td', { class: 'num muted', text: ago(p.updated_at) })
+        ]);
+      });
+      show('open-prs', el('div', { class: 'pr-table' }, [table([{ text: 'Repository' }, { text: 'Pull request' }, { text: 'Author', cls: 'hide-sm' }, { text: 'State' }, { text: 'Attention / checks / review' }, { text: 'Updated', cls: 'num' }], rows)]));
     }
     document.getElementById('pr-filter').addEventListener('input', function () { renderOpenPrs(); });
     document.getElementById('hide-bots').addEventListener('change', function () { renderOpenPrs(); });
+    document.getElementById('pr-action-filter').addEventListener('change', function () { renderOpenPrs(); });
+
+    function loadPrStatusSnapshot() {
+      return fetch('pr-status.json', { cache: 'no-store' }).then(function (response) {
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return response.json();
+      }).then(function (snapshot) {
+        if (!Array.isArray(snapshot.prs) || !snapshot.generatedAt) throw new Error('Invalid snapshot');
+        prStatuses = {};
+        snapshot.prs.forEach(function (pr) { prStatuses[pr.repo + '#' + pr.number] = pr; });
+        document.getElementById('pr-status-info').textContent = 'Status snapshot: ' + new Date(snapshot.generatedAt).toLocaleString() + ' (' + ago(snapshot.generatedAt) + '). Live reviews show reported approvals, not GitHub’s effective review policy.';
+        renderOpenPrs();
+      }).catch(function (error) {
+        prStatuses = {};
+        document.getElementById('pr-status-info').textContent = 'Status snapshot unavailable: ' + error.message + '. Individual PRs can still be updated live.';
+        renderOpenPrs();
+      });
+    }
 
     var repoData = null;
     function renderRepos() {
@@ -241,6 +384,7 @@
     function loadAll(force) {
       var q = encodeURIComponent('org:' + ORG);
       var openPrs = loadOpenPrs(force);
+      loadPrStatusSnapshot();
       getJson('/search/commits?q=' + q + encodeURIComponent(' committer-date:>2020-01-01') + '&sort=committer-date&order=desc&per_page=10', force).then(renderCommits).catch(function (e) { fail('commits', e); });
       getJson('/search/issues?q=' + encodeURIComponent('org:' + ORG + ' is:pr') + '&sort=updated&order=desc&per_page=10', force).then(renderLatestPrs).catch(function (e) { fail('latest-prs', e); });
       openPrs.then(renderOpenPrs).catch(function (e) { fail('open-prs', e); });
