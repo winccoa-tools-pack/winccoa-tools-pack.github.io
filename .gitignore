@@ -8,6 +8,7 @@
 .docusaurus
 .cache-loader
 /static/pr-status.json
+/static/health.json
 
 # Tooling caches
 .cache

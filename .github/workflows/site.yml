@@ -81,11 +81,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/generate-health.mjs --org winccoa-tools-pack --output static/health.json
 
-      - name: Commit updated health data
-        uses: stefanzweifel/git-auto-commit-action@v5
+      - name: Upload repository health data
+        uses: actions/upload-artifact@v4
         with:
-          commit_message: "chore(docs): update repository health data [skip ci]"
-          file_pattern: static/health.json
+          name: repository-health
+          path: static/health.json
+          if-no-files-found: error
 
   # Optional: auto-build the team landing from local markdown
   generate-team-index:
@@ -124,6 +125,12 @@ jobs:
           git fetch origin main
           git checkout main
           git reset --hard origin/main
+
+      - name: Download repository health data
+        uses: actions/download-artifact@v4
+        with:
+          name: repository-health
+          path: static
 
       - name: Setup Node
         uses: actions/setup-node@v4
