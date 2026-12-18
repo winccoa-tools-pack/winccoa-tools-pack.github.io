@@ -14,6 +14,8 @@ Navigate the Git Flow branching workflow correctly.
 |--------|--------|--------|------------|
 | `feature/*` | `develop` | `develop` | Manual |
 | `bugfix/*` | `develop` | `develop` | Manual |
+| `chore/*` | `develop` | `develop` | Manual |
+| `dependabot/*` | `develop` | `develop` | Dependabot |
 | `release/v*` | `develop` | `main` | GitHub Actions |
 | `hotfix/v*` | `main` | `main` | GitHub Actions |
 
@@ -116,13 +118,21 @@ After release/hotfix merges to `main`, an action automatically creates a PR to u
 
 ## Branch Naming
 
-### Manual branches (feature/bugfix)
+The Git Flow validator accepts only `main`, `develop`, or branches beginning with
+`feature/`, `bugfix/`, `chore/`, `dependabot/`, `hotfix/`, or `release/`.
+Use `bugfix/` for fixes; `fix/` is not an accepted prefix.
+
+### Manual branches (feature/bugfix/chore)
 ```
 <type>/<short-description>
 ```
 - Lowercase, use hyphens
-- Examples: `feature/add-export`, `bugfix/fix-config-parsing`
-- Optional: include issue number `feature/123-add-export`
+- Examples: `feature/add-export`, `bugfix/fix-config-parsing`, `chore/update-tooling`
+- Optional: include issue number, e.g. `feature/123-add-export`
+
+### Dependency branches (Dependabot)
+
+Dependabot branches use the `dependabot/` prefix and are created automatically.
 
 ### Automated branches (release/hotfix)
 ```

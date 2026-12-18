@@ -12,6 +12,7 @@ Guide for creating well-structured Pull Requests.
 
 - Issue is approved and assigned
 - Branch follows naming convention (see [git-flow](git-flow.md))
+- Branch uses an accepted prefix: `feature/`, `bugfix/`, `chore/`, `dependabot/`, `hotfix/`, or `release/`. Use `bugfix/` for fixes; `fix/` is invalid.
 - All commits follow [conventional commits](conventional-commits.md)
 - Tests pass locally
 - Style is clean locally (see **Local style gate** below)
