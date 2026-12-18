@@ -74,6 +74,7 @@ test('activity table filters snapshot results and updates an individual PR live'
     setAttribute(name, value) { this[name] = value; }
     appendChild(child) { this.children.push(child); return child; }
     addEventListener(name, callback) { this.events[name] = callback; }
+    focus() {}
     set textContent(value) { this.text = value; this.children = []; }
     get textContent() { return this.text + this.children.map((child) => child.textContent).join(''); }
   }
@@ -86,7 +87,7 @@ test('activity table filters snapshot results and updates an individual PR live'
   elements['pr-action-filter'] = new Element('select');
   elements['pr-action-filter'].value = 'all';
   const pull = {
-    number: 1, title: 'Test PR', state: 'open', updated_at: '2026-01-01T00:00:00Z',
+    number: 1, title: 'Test PR', state: 'open', created_at: '2025-12-01T10:30:00Z', updated_at: '2026-01-01T00:00:00Z',
     repository_url: 'https://api.github.com/repos/winccoa-tools-pack/demo',
     html_url: 'https://github.com/winccoa-tools-pack/demo/pull/1', user: { login: 'test' },
     labels: [{ name: 'dependencies' }, { name: 'Needs Review' }],
@@ -111,6 +112,8 @@ test('activity table filters snapshot results and updates an individual PR live'
   const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
   await flush();
   assert.match(elements['open-prs'].textContent, /Auto-merge enabled/);
+  assert.match(elements['open-prs'].textContent, /Created/);
+  assert.ok(elements['open-prs'].textContent.includes(new Date(pull.created_at).toLocaleString()));
   assert.match(elements['open-prs'].textContent, /dependencies/);
   assert.match(elements['open-prs'].textContent, /Needs Review/);
   elements['pr-filter'].value = 'NEEDS REVIEW';
@@ -123,7 +126,7 @@ test('activity table filters snapshot results and updates an individual PR live'
   elements['pr-action-filter'].events.change();
   assert.equal(elements['open-pr-count'].textContent, '(1 of 2)');
   function findButton(element) {
-    if (element.tag === 'button') return element;
+    if (element.tag === 'button' && element.text === 'Update') return element;
     for (const child of element.children) { const found = findButton(child); if (found) return found; }
   }
   findButton(elements['open-prs']).events.click();
@@ -133,4 +136,90 @@ test('activity table filters snapshot results and updates an individual PR live'
   elements['pr-action-filter'].events.change();
   assert.match(elements['open-prs'].textContent, /Investigate cancelled checks/);
   assert.match(elements['open-prs'].textContent, /Approval reported/);
+});
+
+test('activity table hides only release branches and reports lookup errors', async () => {
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.events = {}; this.value = ''; this.checked = false; this.text = ''; }
+    setAttribute(name, value) { this[name] = value; }
+    appendChild(child) { this.children.push(child); return child; }
+    addEventListener(name, callback) { this.events[name] = callback; }
+    focus() {}
+    set textContent(value) { this.text = value; this.children = []; }
+    get textContent() { return this.text + this.children.map((child) => child.textContent).join(''); }
+  }
+  const elements = {};
+  const document = {
+    getElementById(id) { return elements[id] ||= new Element('div'); },
+    createElement(tag) { return new Element(tag); },
+    createTextNode(text) { const node = new Element('#text'); node.textContent = text; return node; },
+  };
+  elements['pr-action-filter'] = new Element('select');
+  elements['pr-action-filter'].value = 'all';
+  const makePr = (number, title, author) => ({
+    number, title, state: 'open', updated_at: '2026-01-01T00:00:00Z',
+    repository_url: 'https://api.github.com/repos/winccoa-tools-pack/demo',
+    html_url: `https://github.com/winccoa-tools-pack/demo/pull/${number}`, user: { login: author },
+  });
+  const release = makePr(1, 'Release', 'human');
+  const feature = makePr(2, 'Release feature', 'human');
+  const bot = makePr(3, 'Dependency', 'dependabot[bot]');
+  release.created_at = '2025-01-01T10:00:00Z';
+  feature.created_at = '2026-01-01T10:00:00Z';
+  let failLookup = false;
+  function fetch(url) {
+    let data;
+    if (url === 'pr-status.json') data = { generatedAt: '2026-01-01T00:00:00Z', prs: [] };
+    else if (url.includes('/pulls/1')) data = { head: { ref: 'release/v1.1.5' } };
+    else if (url.includes('/pulls/2')) data = { head: { ref: 'feature/release-notes' } };
+    else if (url.includes('/search/issues') && decodeURIComponent(url).includes('head:release/')) {
+      if (failLookup) return Promise.resolve({ ok: false, status: 500, headers: { get() {} } });
+      data = { total_count: 2, items: [release, feature] };
+    } else if (url.includes('/search/issues')) data = { total_count: 3, items: [release, feature, bot] };
+    else if (url.includes('/search/commits')) data = { items: [] };
+    else if (url.includes('/orgs/')) data = [];
+    else throw new Error(`Unexpected request: ${url}`);
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(data) });
+  }
+  const html = await readFile(new URL('../static/activity.html', import.meta.url), 'utf8');
+  assert.match(html, /id="hide-releases" type="checkbox"/);
+  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
+  vm.runInNewContext(script, { document, fetch, PrStatus: status, sessionStorage: { getItem() {}, setItem() {} }, URL, Date, Promise });
+  const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
+  await flush();
+  assert.equal(elements['open-pr-count'].textContent, '(3 of 3)');
+  function getTable() { return elements['open-prs'].children[0].children[0]; }
+  function sortBy(index) { getTable().children[0].children[0].children[index].children[0].events.click(); }
+  function rowTitles() { return getTable().children[1].children.map((row) => row.children[1].textContent); }
+  sortBy(5);
+  assert.equal(getTable().children[0].children[0].children[5]['aria-sort'], 'descending');
+  assert.deepEqual(rowTitles(), ['#2 Release feature', '#1 Release', '#3 Dependency']);
+  sortBy(5);
+  assert.equal(getTable().children[0].children[0].children[5]['aria-sort'], 'ascending');
+  assert.deepEqual(rowTitles(), ['#1 Release', '#2 Release feature', '#3 Dependency']);
+  sortBy(1);
+  assert.deepEqual(rowTitles(), ['#3 Dependency', '#1 Release', '#2 Release feature']);
+  sortBy(1);
+  assert.deepEqual(rowTitles(), ['#2 Release feature', '#1 Release', '#3 Dependency']);
+  elements['hide-releases'].checked = true;
+  elements['hide-releases'].events.change();
+  await flush();
+  assert.equal(elements['open-pr-count'].textContent, '(2 of 3)');
+  assert.deepEqual(rowTitles(), ['#2 Release feature', '#3 Dependency']);
+  assert.doesNotMatch(elements['open-prs'].textContent, /#1 Release/);
+  assert.match(elements['open-prs'].textContent, /#2 Release feature/);
+  elements['hide-bots'].checked = true;
+  elements['hide-bots'].events.change();
+  assert.equal(elements['open-pr-count'].textContent, '(1 of 3)');
+  elements['hide-releases'].checked = false;
+  elements['hide-releases'].events.change();
+  assert.equal(elements['open-pr-count'].textContent, '(2 of 3)');
+  failLookup = true;
+  elements['hide-releases'].checked = true;
+  elements['hide-releases'].events.change();
+  await flush();
+  assert.equal(elements['hide-releases'].checked, false);
+  assert.equal(elements['hide-releases'].disabled, false);
+  assert.equal(elements['open-pr-count'].textContent, '(2 of 3)');
+  assert.match(elements['release-filter-info'].textContent, /Could not filter release PRs: GitHub API answered 500/);
 });

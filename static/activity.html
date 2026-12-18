@@ -34,6 +34,8 @@
     th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
     th { color: var(--muted); font-weight: 600; font-size: 13px; }
     td.num, th.num { text-align: right; white-space: nowrap; }
+    .sort-heading { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-align: inherit; }
+    .sort-heading:hover { text-decoration: underline; }
     .muted { color: var(--muted); }
     .tag { display: inline-block; font-size: 12px; padding: 0 6px; border: 1px solid var(--border); border-radius: 10px; margin-left: 4px; }
     .state-open { color: var(--ok); }
@@ -92,6 +94,7 @@
     <div class="toolbar">
       <input id="pr-filter" type="search" placeholder="Filter pull requests or labels ..." aria-label="Filter pull requests or labels">
       <label><input id="hide-bots" type="checkbox"> Hide Dependabot</label>
+      <label><input id="hide-releases" type="checkbox"> Hide release/* PRs</label>
       <label for="pr-action-filter">Attention:</label>
       <select id="pr-action-filter">
         <option value="all">All</option>
@@ -100,6 +103,7 @@
         <option value="unknown">Unknown</option>
       </select>
     </div>
+    <p id="release-filter-info" class="sub" role="status"></p>
     <div id="open-prs" class="loading">Loading ...</div>
 
     <h2>Issues and pull requests per repository</h2>
@@ -166,8 +170,17 @@
     function show(id, node) { var box = document.getElementById(id); box.className = ''; box.textContent = ''; box.appendChild(node); }
     function fail(id, err) { var box = document.getElementById(id); box.className = 'err'; box.textContent = 'Could not load data: ' + err.message; }
 
-    function table(headers, rows) {
-      var thead = el('thead', null, [el('tr', null, headers.map(function (h) { return el('th', { text: h.text, class: h.cls || '' }); }))]);
+    function table(headers, rows, sort) {
+      var thead = el('thead', null, [el('tr', null, headers.map(function (h) {
+        if (!sort) return el('th', { text: h.text, class: h.cls || '' });
+        var active = sort.key === h.key;
+        var attrs = { class: h.cls || '' };
+        if (active) attrs['aria-sort'] = sort.direction === 'asc' ? 'ascending' : 'descending';
+        var button = el('button', { type: 'button', class: 'sort-heading', id: 'sort-pr-' + h.key,
+          text: h.text + (active ? (sort.direction === 'asc' ? ' ↑' : ' ↓') : '') });
+        button.addEventListener('click', function () { changePrSort(h.key); });
+        return el('th', attrs, [button]);
+      }))]);
       var tbody = el('tbody', null, rows);
       return el('table', null, [thead, tbody]);
     }
@@ -226,15 +239,90 @@
       return page(1);
     }
     var openPrData = null;
+    var prSort = { key: 'updated', direction: 'desc' };
     var prStatuses = {};
     var prStatusErrors = {};
+    var releasePrKeys = {};
+    var releaseFilterRequest = 0;
     function prKey(p) { return repoOf(p.repository_url) + '#' + p.number; }
+    function loadReleasePrs(force) {
+      var candidates = [];
+      function page(n) {
+        return getJson('/search/issues?q=' + encodeURIComponent('org:' + ORG + ' is:pr is:open head:release/') + '&per_page=100&page=' + n, force).then(function (data) {
+          if (!Array.isArray(data.items) || typeof data.total_count !== 'number') throw new Error('Unexpected GitHub search response');
+          if (data.incomplete_results || data.total_count > 1000) throw new Error('GitHub returned an incomplete release PR list');
+          candidates = candidates.concat(data.items);
+          if (data.items.length === 100 && n < 10) return page(n + 1);
+        });
+      }
+      return page(1).then(function () {
+        return Promise.all(candidates.map(function (p) {
+          var path = '/repos/' + encodeURIComponent(ORG) + '/' + encodeURIComponent(repoOf(p.repository_url)) + '/pulls/' + p.number;
+          return getJson(path, force).then(function (pr) {
+            if (!pr.head || typeof pr.head.ref !== 'string') throw new Error('Missing source branch for ' + prKey(p));
+            return { key: prKey(p), release: pr.head.ref.indexOf('release/') === 0 };
+          });
+        }));
+      }).then(function (prs) {
+        var keys = {};
+        prs.forEach(function (pr) { if (pr.release) keys[pr.key] = true; });
+        return keys;
+      });
+    }
+    function updateReleaseFilter(force) {
+      var checkbox = document.getElementById('hide-releases');
+      var info = document.getElementById('release-filter-info');
+      var request = ++releaseFilterRequest;
+      if (!checkbox.checked) {
+        info.textContent = '';
+        renderOpenPrs();
+        return;
+      }
+      checkbox.disabled = true;
+      info.textContent = 'Loading release branches ...';
+      loadReleasePrs(force).then(function (keys) {
+        if (request !== releaseFilterRequest) return;
+        releasePrKeys = keys;
+        info.textContent = '';
+      }).catch(function (error) {
+        if (request !== releaseFilterRequest) return;
+        checkbox.checked = false;
+        info.textContent = 'Could not filter release PRs: ' + error.message;
+      }).then(function () {
+        if (request !== releaseFilterRequest) return;
+        checkbox.disabled = false;
+        renderOpenPrs();
+      });
+    }
     function statusFor(p) {
       var status = prStatuses[prKey(p)];
       if (status && !status.live && status.updatedAt && p.updated_at && p.updated_at > status.updatedAt) {
         return Object.assign({}, status, { stale: true });
       }
       return status;
+    }
+    function changePrSort(key) {
+      if (prSort.key === key) prSort.direction = prSort.direction === 'asc' ? 'desc' : 'asc';
+      else {
+        prSort.key = key;
+        prSort.direction = key === 'created' || key === 'updated' ? 'desc' : 'asc';
+      }
+      renderOpenPrs();
+      document.getElementById('sort-pr-' + key).focus();
+    }
+    function prSortValue(p) {
+      switch (prSort.key) {
+        case 'repository': return repoOf(p.repository_url);
+        case 'title': return p.title || '';
+        case 'author': return p.user ? p.user.login : '';
+        case 'state': return prState(p)[0];
+        case 'attention': return PrStatus.assess(statusFor(p)).label;
+        case 'created':
+        case 'updated': {
+          var timestamp = Date.parse(prSort.key === 'created' ? p.created_at : p.updated_at);
+          return isNaN(timestamp) ? null : timestamp;
+        }
+      }
     }
     function statusCell(p) {
       var key = prKey(p), status = statusFor(p), assessment = PrStatus.assess(status);
@@ -312,14 +400,22 @@
       if (!openPrData) return;
       var q = document.getElementById('pr-filter').value.trim().toLowerCase();
       var hideBots = document.getElementById('hide-bots').checked;
+      var hideReleases = document.getElementById('hide-releases').checked;
       var actionFilter = document.getElementById('pr-action-filter').value;
       var items = openPrData.items.filter(function (p) {
         var who = p.user ? p.user.login : '';
         if (hideBots && who.toLowerCase().indexOf('dependabot') === 0) return false;
+        if (hideReleases && releasePrKeys[prKey(p)]) return false;
         if (actionFilter !== 'all' && PrStatus.assess(statusFor(p)).group !== actionFilter) return false;
         if (!q) return true;
         var labels = (p.labels || []).map(function (label) { return label.name; }).join(' ');
         return (repoOf(p.repository_url) + ' ' + p.title + ' ' + who + ' #' + p.number + ' ' + labels).toLowerCase().indexOf(q) !== -1;
+      });
+      items.sort(function (a, b) {
+        var left = prSortValue(a), right = prSortValue(b);
+        if (left === null || right === null) return left === right ? 0 : (left === null ? 1 : -1);
+        var comparison = typeof left === 'number' ? left - right : left.localeCompare(right, undefined, { sensitivity: 'base' });
+        return prSort.direction === 'asc' ? comparison : -comparison;
       });
       document.getElementById('open-pr-count').textContent = '(' + items.length + ' of ' + openPrData.total + ')';
       document.getElementById('pr-list-info').textContent = openPrData.incomplete ? 'The GitHub search returned an incomplete list or exceeded its 1,000-result limit. Open GitHub to see more.' : '';
@@ -337,13 +433,23 @@
           el('td', { class: 'hide-sm', text: p.user ? p.user.login : '' }),
           el('td', { class: st[1], text: st[0] }),
           statusCell(p),
+          el('td', { class: 'num muted', text: p.created_at ? new Date(p.created_at).toLocaleString() : 'Unknown' }),
           el('td', { class: 'num muted', text: ago(p.updated_at) })
         ]);
       });
-      show('open-prs', el('div', { class: 'pr-table' }, [table([{ text: 'Repository' }, { text: 'Pull request' }, { text: 'Author', cls: 'hide-sm' }, { text: 'State' }, { text: 'Attention / checks / review' }, { text: 'Updated', cls: 'num' }], rows)]));
+      show('open-prs', el('div', { class: 'pr-table' }, [table([
+        { text: 'Repository', key: 'repository' },
+        { text: 'Pull request', key: 'title' },
+        { text: 'Author', key: 'author', cls: 'hide-sm' },
+        { text: 'State', key: 'state' },
+        { text: 'Attention / checks / review', key: 'attention' },
+        { text: 'Created', key: 'created', cls: 'num' },
+        { text: 'Updated', key: 'updated', cls: 'num' }
+      ], rows, prSort)]));
     }
     document.getElementById('pr-filter').addEventListener('input', function () { renderOpenPrs(); });
     document.getElementById('hide-bots').addEventListener('change', function () { renderOpenPrs(); });
+    document.getElementById('hide-releases').addEventListener('change', function () { updateReleaseFilter(false); });
     document.getElementById('pr-action-filter').addEventListener('change', function () { renderOpenPrs(); });
 
     function loadPrStatusSnapshot() {
@@ -384,6 +490,7 @@
     function loadAll(force) {
       var q = encodeURIComponent('org:' + ORG);
       var openPrs = loadOpenPrs(force);
+      if (document.getElementById('hide-releases').checked) updateReleaseFilter(force);
       loadPrStatusSnapshot();
       getJson('/search/commits?q=' + q + encodeURIComponent(' committer-date:>2020-01-01') + '&sort=committer-date&order=desc&per_page=10', force).then(renderCommits).catch(function (e) { fail('commits', e); });
       getJson('/search/issues?q=' + encodeURIComponent('org:' + ORG + ' is:pr') + '&sort=updated&order=desc&per_page=10', force).then(renderLatestPrs).catch(function (e) { fail('latest-prs', e); });
