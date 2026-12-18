@@ -70,6 +70,12 @@ async function getFailedPrs(repo) {
   return { openCount: pulls.length, failed };
 }
 
+function branchProtected(branch) {
+  if (!branch) return false;
+  if (typeof branch.protected !== 'boolean') throw new Error(`Missing protection status for branch ${branch.name}`);
+  return branch.protected;
+}
+
 let reposResponse;
 if (reposArg) {
   const names = reposArg.split(',').map((name) => name.trim()).filter(Boolean);
@@ -82,16 +88,14 @@ const repositories = [];
 for (const repo of (reposResponse || []).filter(Boolean)) {
   if (repo.archived) continue;
 
-  const [branches, rulesets, mainProtection, developProtection, settings, prs] = await Promise.all([
-    request(`/repos/${org}/${repo.name}/branches?per_page=100`),
+  const [mainBranch, developBranch, rulesets, settings, prs] = await Promise.all([
+    request(`/repos/${org}/${repo.name}/branches/main`),
+    request(`/repos/${org}/${repo.name}/branches/develop`),
     request(`/repos/${org}/${repo.name}/rulesets?includes_parents=true`),
-    request(`/repos/${org}/${repo.name}/branches/main/protection`),
-    request(`/repos/${org}/${repo.name}/branches/develop/protection`),
     getSettings(repo.name),
     getFailedPrs(repo.name),
   ]);
 
-  const branchNames = (branches || []).map((branch) => branch.name);
   const actualTopics = repo.topics || [];
   const desiredTopics = settings?.topics || [];
   const descriptionMismatch = Boolean(settings?.description && repo.description !== settings.description);
@@ -100,21 +104,21 @@ for (const repo of (reposResponse || []).filter(Boolean)) {
     actualTopics.some((topic) => !desiredTopics.includes(topic))
   );
   const defaultMismatch = Boolean(settings?.defaultBranch && repo.default_branch !== settings.defaultBranch);
-  const mainProtected = Boolean(mainProtection);
-  const developProtected = Boolean(developProtection);
+  const mainProtected = branchProtected(mainBranch);
+  const developProtected = branchProtected(developBranch);
   const rulesetCount = (rulesets || []).length;
   const settingsWorkflow = await request(`/repos/${org}/${repo.name}/contents/.github/workflows/apply-settings-and-rulesets.yml`) !== null;
 
   const issues = [];
-  if (!branchNames.includes('main')) issues.push('missing-main');
-  if (!branchNames.includes('develop')) issues.push('missing-develop');
+  if (!mainBranch) issues.push('missing-main');
+  if (!developBranch) issues.push('missing-develop');
   if (!settings) issues.push('missing-repository-settings');
   if (!settingsWorkflow) issues.push('missing-settings-workflow');
   if (descriptionMismatch) issues.push('description-mismatch');
   if (topicsMismatch) issues.push('topics-mismatch');
   if (defaultMismatch) issues.push('default-branch-mismatch');
-  if (branchNames.includes('main') && !mainProtected && rulesetCount === 0) issues.push('main-unprotected');
-  if (branchNames.includes('develop') && !developProtected && rulesetCount === 0) issues.push('develop-unprotected');
+  if (mainBranch && !mainProtected) issues.push('main-unprotected');
+  if (developBranch && !developProtected) issues.push('develop-unprotected');
   if (prs.failed.length) issues.push('failed-prs');
 
   repositories.push({
@@ -126,8 +130,8 @@ for (const repo of (reposResponse || []).filter(Boolean)) {
     desiredDescription: settings?.description || '',
     topics: actualTopics,
     desiredTopics,
-    main: branchNames.includes('main'),
-    develop: branchNames.includes('develop'),
+    main: Boolean(mainBranch),
+    develop: Boolean(developBranch),
     mainProtected,
     developProtected,
     rulesetCount,
@@ -147,8 +151,8 @@ const summary = {
   missingDevelop: repositories.filter((repo) => !repo.develop).length,
   missingSettings: repositories.filter((repo) => !repo.settingsFile).length,
   missingSettingsWorkflow: repositories.filter((repo) => !repo.settingsWorkflow).length,
-  unprotectedMain: repositories.filter((repo) => repo.main && !repo.mainProtected && repo.rulesetCount === 0).length,
-  unprotectedDevelop: repositories.filter((repo) => repo.develop && !repo.developProtected && repo.rulesetCount === 0).length,
+  unprotectedMain: repositories.filter((repo) => repo.main && !repo.mainProtected).length,
+  unprotectedDevelop: repositories.filter((repo) => repo.develop && !repo.developProtected).length,
   descriptionMismatch: repositories.filter((repo) => repo.issues.includes('description-mismatch')).length,
   topicsMismatch: repositories.filter((repo) => repo.issues.includes('topics-mismatch')).length,
   reposWithFailedPrs: repositories.filter((repo) => repo.failedPrCount > 0).length,

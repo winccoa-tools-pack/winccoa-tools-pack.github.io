@@ -109,8 +109,8 @@
         var mainProtection;
         if (!repo.main) {
           mainProtection = el('span', { class: 'bad', text: 'main protection missing' });
-        } else if (repo.mainProtected || repo.rulesetCount) {
-          mainProtection = el('span', { class: 'ok', text: repo.rulesetCount ? 'main ruleset protected' : 'main protected' });
+        } else if (repo.mainProtected) {
+          mainProtection = el('span', { class: 'ok', text: 'main protected' });
         } else {
           mainProtection = el('span', { class: 'bad', text: 'main unprotected' });
         }
@@ -118,8 +118,8 @@
         var developProtection;
         if (!repo.develop) {
           developProtection = el('span', { class: 'bad', text: 'develop protection missing' });
-        } else if (repo.developProtected || repo.rulesetCount) {
-          developProtection = el('span', { class: 'ok', text: repo.rulesetCount ? 'develop ruleset protected' : 'develop protected' });
+        } else if (repo.developProtected) {
+          developProtection = el('span', { class: 'ok', text: 'develop protected' });
         } else {
           developProtection = el('span', { class: 'bad', text: 'develop unprotected' });
         }
