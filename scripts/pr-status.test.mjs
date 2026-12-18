@@ -1,0 +1,136 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+import status from '../static/pr-status.js';
+import { normalizePr } from './generate-pr-status.mjs';
+
+const ready = {
+  checks: [{ name: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS' }],
+  checksState: 'SUCCESS',
+  checksIncomplete: false,
+  mergeable: 'MERGEABLE',
+  mergeState: 'CLEAN',
+  review: 'APPROVED',
+  autoMerge: false,
+  queuePosition: null,
+};
+
+test('distinguishes actionable, waiting and unknown PRs', () => {
+  assert.equal(status.assess(ready).label, 'Ready: merge manually?');
+  assert.equal(status.assess({ ...ready, autoMerge: true }).label, 'Auto-merge enabled');
+  assert.equal(status.assess({ ...ready, queuePosition: 2 }).label, 'In merge queue');
+  assert.equal(status.assess({ ...ready, review: 'REVIEW_REQUIRED' }).label, 'Review required');
+  assert.equal(status.assess({ ...ready, mergeState: 'BLOCKED' }).group, 'action');
+  assert.equal(status.assess({ ...ready, mergeable: 'CONFLICTING' }).label, 'Resolve conflicts');
+  assert.equal(status.assess({ ...ready, mergeState: 'UNKNOWN' }).group, 'unknown');
+  assert.equal(status.assess({ ...ready, stale: true, autoMerge: true }).group, 'unknown');
+  assert.equal(status.assess(null).group, 'unknown');
+});
+
+test('failed and cancelled checks take priority over auto-merge', () => {
+  const check = (conclusion) => [{ name: 'CI', status: 'COMPLETED', conclusion }];
+  assert.equal(status.assess({ ...ready, autoMerge: true, checks: check('FAILURE') }).label, 'Investigate failed checks');
+  assert.equal(status.assess({ ...ready, autoMerge: true, checksState: 'FAILURE', checks: check('CANCELLED') }).label, 'Investigate cancelled checks');
+  assert.equal(status.assess({ ...ready, autoMerge: true, checks: [{ name: 'CI', status: 'IN_PROGRESS' }] }).group, 'waiting');
+  assert.equal(status.assess({ ...ready, checksIncomplete: true }).group, 'unknown');
+  assert.equal(status.assess({ ...ready, checks: [], checksState: null }).group, 'unknown');
+  assert.equal(status.assess({ ...ready, checks: [{ name: 'CI', status: 'COMPLETED', conclusion: null }] }).group, 'unknown');
+});
+
+test('live reviews distinguish reported approval from effective policy', () => {
+  const reviews = [
+    { user: { login: 'a' }, state: 'APPROVED' },
+    { user: { login: 'a' }, state: 'COMMENTED' },
+    { user: { login: 'b' }, state: 'CHANGES_REQUESTED' },
+    { user: { login: 'b' }, state: 'DISMISSED' },
+  ];
+  assert.equal(status.reviewFromRest(reviews), 'APPROVED_REPORTED');
+  assert.equal(status.reviewLabel({ review: status.reviewFromRest(reviews), live: true }), 'Approval reported');
+  assert.equal(status.reviewFromRest(reviews.slice(0, 3)), 'CHANGES_REQUESTED');
+});
+
+test('snapshot preserves check conclusions and incomplete lists', () => {
+  const pr = normalizePr({
+    number: 42, updatedAt: '2026-01-01T00:00:00Z', isDraft: false,
+    reviewDecision: 'APPROVED', mergeable: 'MERGEABLE', mergeStateStatus: 'UNSTABLE',
+    repository: { name: 'example' }, autoMergeRequest: { enabledAt: '2026-01-01T00:00:00Z' }, mergeQueueEntry: null,
+    commits: { nodes: [{ commit: { oid: 'abc', statusCheckRollup: {
+      state: 'FAILURE', contexts: { pageInfo: { hasNextPage: true }, nodes: [
+        { __typename: 'CheckRun', name: 'CI', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: 'https://github.com/x/y' },
+        { __typename: 'StatusContext', context: 'legacy', state: 'FAILURE', targetUrl: null },
+      ] },
+    } } }] },
+  });
+  assert.equal(pr.repo, 'example');
+  assert.equal(pr.checksIncomplete, true);
+  assert.equal(pr.autoMerge, true);
+  assert.equal(status.assess(pr).label, 'Investigate failed checks');
+});
+
+test('activity table filters snapshot results and updates an individual PR live', async () => {
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.events = {}; this.value = ''; this.checked = false; this.text = ''; }
+    setAttribute(name, value) { this[name] = value; }
+    appendChild(child) { this.children.push(child); return child; }
+    addEventListener(name, callback) { this.events[name] = callback; }
+    set textContent(value) { this.text = value; this.children = []; }
+    get textContent() { return this.text + this.children.map((child) => child.textContent).join(''); }
+  }
+  const elements = {};
+  const document = {
+    getElementById(id) { return elements[id] ||= new Element('div'); },
+    createElement(tag) { return new Element(tag); },
+    createTextNode(text) { const node = new Element('#text'); node.textContent = text; return node; },
+  };
+  elements['pr-action-filter'] = new Element('select');
+  elements['pr-action-filter'].value = 'all';
+  const pull = {
+    number: 1, title: 'Test PR', state: 'open', updated_at: '2026-01-01T00:00:00Z',
+    repository_url: 'https://api.github.com/repos/winccoa-tools-pack/demo',
+    html_url: 'https://github.com/winccoa-tools-pack/demo/pull/1', user: { login: 'test' },
+    labels: [{ name: 'dependencies' }, { name: 'Needs Review' }],
+  };
+  const unlabeled = { ...pull, number: 2, title: 'No labels', labels: undefined };
+  const snapshot = { generatedAt: '2026-01-01T00:00:00Z', prs: [{ ...ready, repo: 'demo', number: 1, autoMerge: true }] };
+  function fetch(url) {
+    let data;
+    if (url === 'pr-status.json') data = snapshot;
+    else if (url.includes('/pulls/1/reviews')) data = [{ user: { login: 'reviewer' }, state: 'APPROVED' }];
+    else if (url.includes('/pulls/1')) data = { state: 'open', head: { sha: 'abc' }, mergeable: true, mergeable_state: 'unstable', auto_merge: null };
+    else if (url.includes('/check-runs')) data = { check_runs: [{ name: 'CI', status: 'completed', conclusion: 'cancelled' }] };
+    else if (url.includes('/commits/abc/status')) data = { statuses: [] };
+    else if (url.includes('/orgs/')) data = [];
+    else if (url.includes('/search/commits')) data = { items: [] };
+    else data = { total_count: 2, items: [pull, unlabeled] };
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(data) });
+  }
+  const html = await readFile(new URL('../static/activity.html', import.meta.url), 'utf8');
+  const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
+  vm.runInNewContext(script, { document, fetch, PrStatus: status, sessionStorage: { getItem() {}, setItem() {} }, URL, Date, Promise });
+  const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
+  await flush();
+  assert.match(elements['open-prs'].textContent, /Auto-merge enabled/);
+  assert.match(elements['open-prs'].textContent, /dependencies/);
+  assert.match(elements['open-prs'].textContent, /Needs Review/);
+  elements['pr-filter'].value = 'NEEDS REVIEW';
+  elements['pr-filter'].events.input();
+  assert.equal(elements['open-pr-count'].textContent, '(1 of 2)');
+  assert.doesNotMatch(elements['open-prs'].textContent, /No labels/);
+  elements['pr-filter'].value = '';
+  elements['pr-filter'].events.input();
+  elements['pr-action-filter'].value = 'waiting';
+  elements['pr-action-filter'].events.change();
+  assert.equal(elements['open-pr-count'].textContent, '(1 of 2)');
+  function findButton(element) {
+    if (element.tag === 'button') return element;
+    for (const child of element.children) { const found = findButton(child); if (found) return found; }
+  }
+  findButton(elements['open-prs']).events.click();
+  await flush();
+  assert.equal(elements['open-pr-count'].textContent, '(0 of 2)');
+  elements['pr-action-filter'].value = 'action';
+  elements['pr-action-filter'].events.change();
+  assert.match(elements['open-prs'].textContent, /Investigate cancelled checks/);
+  assert.match(elements['open-prs'].textContent, /Approval reported/);
+});
