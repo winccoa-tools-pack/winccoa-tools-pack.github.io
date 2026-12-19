@@ -45,6 +45,7 @@
     .status-action { color: #d1242f; font-weight: 600; }
     .status-waiting { color: var(--warn); font-weight: 600; }
     .status-unknown { color: var(--muted); font-weight: 600; }
+    .state-open a, .status-action a, .status-waiting a, .status-unknown a { color: inherit; }
     .pr-table { overflow-x: auto; }
     .pr-table table { min-width: 860px; }
     .status-details { font-size: 12px; }
@@ -75,6 +76,12 @@
   </header>
 
   <main>
+    <h2>Repository branch workflows <span class="muted" id="branch-ci-count"></span></h2>
+    <p class="sub">Public repositories, including archived repositories. Latest run per workflow for each branch's snapshot commit; includes CI and other workflows and event types. Missing runs do not mean success.</p>
+    <p id="branch-ci-info" class="sub" role="status">Loading branch snapshot ...</p>
+    <div class="toolbar"><input id="branch-ci-filter" type="search" placeholder="Filter repositories ..." aria-label="Filter branch workflows by repository"></div>
+    <div id="branch-ci" class="loading">Loading ...</div>
+
     <h2>Last 10 commits</h2>
     <p class="sub">Default branches of all repositories, newest first.
       <a href="https://github.com/search?q=org%3Awinccoa-tools-pack+committer-date%3A%3E2020-01-01&amp;type=commits&amp;s=committer-date&amp;o=desc">More on GitHub</a></p>
@@ -169,6 +176,52 @@
     }
     function show(id, node) { var box = document.getElementById(id); box.className = ''; box.textContent = ''; box.appendChild(node); }
     function fail(id, err) { var box = document.getElementById(id); box.className = 'err'; box.textContent = 'Could not load data: ' + err.message; }
+
+    var branchSnapshot = null;
+    function branchCell(repo, name) {
+      var branch = repo.branches[name];
+      if (!branch || !branch.exists) return el('td', { class: 'muted', text: 'Branch missing' });
+      var children = [link(branch.sha.slice(0, 7), repo.url + '/commit/' + branch.sha)];
+      if (!branch.runs.length) children.push(el('div', { class: 'status-unknown', text: 'No workflow run on this commit' }));
+      branch.runs.forEach(function (run) {
+        var result = run.status === 'completed' ? (run.conclusion || 'unknown') : run.status;
+        var cls = result === 'success' ? 'state-open' :
+          (['failure', 'timed_out', 'cancelled', 'action_required', 'startup_failure'].indexOf(result) !== -1 ? 'status-action' :
+            (run.status === 'completed' ? 'status-unknown' : 'status-waiting'));
+        children.push(el('div', { class: cls }, [link(run.name + ' (' + run.event + '): ' + result.replace(/_/g, ' '), run.url)]));
+      });
+      return el('td', null, children);
+    }
+    function renderBranchSnapshot() {
+      if (!branchSnapshot) return;
+      var q = document.getElementById('branch-ci-filter').value.trim().toLowerCase();
+      var repos = branchSnapshot.repositories.filter(function (repo) { return repo.name.toLowerCase().indexOf(q) !== -1; });
+      document.getElementById('branch-ci-count').textContent = '(' + repos.length + ' of ' + branchSnapshot.repositories.length + ')';
+      var rows = repos.map(function (repo) {
+        var name = [link(repo.name, repo.url)];
+        if (repo.archived) name.push(el('span', { class: 'tag', text: 'archived' }));
+        return el('tr', null, [el('td', null, name), branchCell(repo, 'main'), branchCell(repo, 'develop')]);
+      });
+      show('branch-ci', el('div', { class: 'pr-table' }, [table([
+        { text: 'Repository' }, { text: 'main' }, { text: 'develop' }
+      ], rows)]));
+    }
+    function loadBranchSnapshot() {
+      fetch('branch-ci.json', { cache: 'no-store' }).then(function (response) {
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return response.json();
+      }).then(function (snapshot) {
+        if (!Array.isArray(snapshot.repositories) || !snapshot.generatedAt) throw new Error('Invalid snapshot');
+        branchSnapshot = snapshot;
+        renderBranchSnapshot();
+        document.getElementById('branch-ci-info').textContent = 'Snapshot: ' + new Date(snapshot.generatedAt).toLocaleString() + '. Updated when the website is deployed (normally daily); refresh does not regenerate it.';
+      }).catch(function (error) {
+        branchSnapshot = null;
+        document.getElementById('branch-ci-info').textContent = 'Branch snapshot unavailable: ' + error.message;
+        fail('branch-ci', error);
+      });
+    }
+    document.getElementById('branch-ci-filter').addEventListener('input', renderBranchSnapshot);
 
     function table(headers, rows, sort) {
       var thead = el('thead', null, [el('tr', null, headers.map(function (h) {
@@ -492,6 +545,7 @@
       var openPrs = loadOpenPrs(force);
       if (document.getElementById('hide-releases').checked) updateReleaseFilter(force);
       loadPrStatusSnapshot();
+      loadBranchSnapshot();
       getJson('/search/commits?q=' + q + encodeURIComponent(' committer-date:>2020-01-01') + '&sort=committer-date&order=desc&per_page=10', force).then(renderCommits).catch(function (e) { fail('commits', e); });
       getJson('/search/issues?q=' + encodeURIComponent('org:' + ORG + ' is:pr') + '&sort=updated&order=desc&per_page=10', force).then(renderLatestPrs).catch(function (e) { fail('latest-prs', e); });
       openPrs.then(renderOpenPrs).catch(function (e) { fail('open-prs', e); });

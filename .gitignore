@@ -9,6 +9,7 @@
 .cache-loader
 /static/pr-status.json
 /static/health.json
+/static/branch-ci.json
 
 # Tooling caches
 .cache
