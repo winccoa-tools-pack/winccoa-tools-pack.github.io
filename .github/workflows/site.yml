@@ -151,6 +151,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/generate-pr-status.mjs
 
+      - name: Checkout organization snapshot generator
+        uses: actions/checkout@v4
+        with:
+          repository: winccoa-tools-pack/.github
+          ref: main
+          path: .org-ci-tools
+          sparse-checkout: .github/scripts/generate-branch-ci.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Generate public branch workflow snapshot
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .org-ci-tools/.github/scripts/generate-branch-ci.mjs static/branch-ci.json
+
       - name: Build website
         run: npm run build
 

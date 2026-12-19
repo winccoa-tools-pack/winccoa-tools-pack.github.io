@@ -94,9 +94,24 @@ test('activity table filters snapshot results and updates an individual PR live'
   };
   const unlabeled = { ...pull, number: 2, title: 'No labels', labels: undefined };
   const snapshot = { generatedAt: '2026-01-01T00:00:00Z', prs: [{ ...ready, repo: 'demo', number: 1, autoMerge: true }] };
+  const branches = { generatedAt: '2026-01-01T00:00:00Z', repositories: [
+    { name: 'demo', url: 'https://github.com/winccoa-tools-pack/demo', archived: true, branches: {
+      main: { exists: true, sha: 'abcdef123', runs: [
+        { name: 'CI', event: 'workflow_dispatch', status: 'completed', conclusion: 'failure', url: 'https://github.com/winccoa-tools-pack/demo/actions/runs/1' },
+      ] },
+      develop: { exists: false },
+    } },
+    { name: 'other', url: 'https://github.com/winccoa-tools-pack/other', archived: false, branches: {
+      main: { exists: true, sha: '123456789', runs: [] },
+      develop: { exists: true, sha: 'abcdef123', runs: [
+        { name: 'Tests', event: 'push', status: 'queued', conclusion: null, url: 'https://github.com/winccoa-tools-pack/other/actions/runs/2' },
+      ] },
+    } },
+  ] };
   function fetch(url) {
     let data;
-    if (url === 'pr-status.json') data = snapshot;
+    if (url === 'branch-ci.json') data = branches;
+    else if (url === 'pr-status.json') data = snapshot;
     else if (url.includes('/pulls/1/reviews')) data = [{ user: { login: 'reviewer' }, state: 'APPROVED' }];
     else if (url.includes('/pulls/1')) data = { state: 'open', head: { sha: 'abc' }, mergeable: true, mergeable_state: 'unstable', auto_merge: null };
     else if (url.includes('/check-runs')) data = { check_runs: [{ name: 'CI', status: 'completed', conclusion: 'cancelled' }] };
@@ -111,6 +126,16 @@ test('activity table filters snapshot results and updates an individual PR live'
   vm.runInNewContext(script, { document, fetch, PrStatus: status, sessionStorage: { getItem() {}, setItem() {} }, URL, Date, Promise });
   const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
   await flush();
+  assert.match(elements['branch-ci'].textContent, /CI \(workflow_dispatch\): failure/);
+  assert.match(elements['branch-ci'].textContent, /Branch missing/);
+  assert.match(elements['branch-ci'].textContent, /No workflow run on this commit/);
+  assert.match(elements['branch-ci'].textContent, /Tests \(push\): queued/);
+  assert.match(elements['branch-ci'].textContent, /archived/);
+  assert.match(elements['branch-ci-info'].textContent, /normally daily/);
+  elements['branch-ci-filter'].value = 'demo';
+  elements['branch-ci-filter'].events.input();
+  assert.equal(elements['branch-ci-count'].textContent, '(1 of 2)');
+  assert.doesNotMatch(elements['branch-ci'].textContent, /Tests \(push\): queued/);
   assert.match(elements['open-prs'].textContent, /Auto-merge enabled/);
   assert.match(elements['open-prs'].textContent, /Created/);
   assert.ok(elements['open-prs'].textContent.includes(new Date(pull.created_at).toLocaleString()));
@@ -169,7 +194,8 @@ test('activity table hides only release branches and reports lookup errors', asy
   let failLookup = false;
   function fetch(url) {
     let data;
-    if (url === 'pr-status.json') data = { generatedAt: '2026-01-01T00:00:00Z', prs: [] };
+    if (url === 'branch-ci.json') return Promise.resolve({ ok: false, status: 503 });
+    else if (url === 'pr-status.json') data = { generatedAt: '2026-01-01T00:00:00Z', prs: [] };
     else if (url.includes('/pulls/1')) data = { head: { ref: 'release/v1.1.5' } };
     else if (url.includes('/pulls/2')) data = { head: { ref: 'feature/release-notes' } };
     else if (url.includes('/search/issues') && decodeURIComponent(url).includes('head:release/')) {
@@ -187,6 +213,7 @@ test('activity table hides only release branches and reports lookup errors', asy
   vm.runInNewContext(script, { document, fetch, PrStatus: status, sessionStorage: { getItem() {}, setItem() {} }, URL, Date, Promise });
   const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
   await flush();
+  assert.match(elements['branch-ci-info'].textContent, /Branch snapshot unavailable: HTTP 503/);
   assert.equal(elements['open-pr-count'].textContent, '(3 of 3)');
   function getTable() { return elements['open-prs'].children[0].children[0]; }
   function sortBy(index) { getTable().children[0].children[0].children[index].children[0].events.click(); }
