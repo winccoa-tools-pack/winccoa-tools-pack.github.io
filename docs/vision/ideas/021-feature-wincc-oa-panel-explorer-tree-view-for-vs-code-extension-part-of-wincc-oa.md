@@ -5,7 +5,7 @@ description: "Vision idea tracked as GitHub issue #21."
 
 - Status: **done**
 - GitHub issue: [winccoa-tools-pack/.github#21](https://github.com/winccoa-tools-pack/.github/issues/21)
-- Last sync: 2026-12-22 08:43:41 UTC
+- Last sync: 2026-12-23 08:39:48 UTC
 - Labels:
 - ctrl-lang
 - vs-code-extension
